@@ -147,9 +147,7 @@ jobs:
     name: Create GitHub Release
     needs:
       - build-linux
-    needs:
       - build-macos
-    needs:
       - build-windows
     runs-on: ubuntu-24.04
     steps:
