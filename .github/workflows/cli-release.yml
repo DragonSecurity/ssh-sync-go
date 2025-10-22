@@ -1,0 +1,103 @@
+name: cli-release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: "1.25.x"
+  APP: "ssh-sync"    # binary name
+
+jobs:
+  build:
+    name: Build CLI (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux,   goarch: amd64, runner: ubuntu-24.04 }
+          - { goos: linux,   goarch: arm64, runner: ubuntu-24.04 }
+          - { goos: darwin,  goarch: amd64, runner: macos-14 }
+          - { goos: darwin,  goarch: arm64, runner: macos-14 }
+          - { goos: windows, goarch: amd64, runner: windows-latest }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Compute ldflags
+        id: ld
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          COMMIT="$(git rev-parse --short=8 HEAD || true)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "ldflags=-X github.com/you/ssh-sync-go/internal/buildinfo.Version=${VERSION} -X github.com/you/ssh-sync-go/internal/buildinfo.Commit=${COMMIT} -X github.com/you/ssh-sync-go/internal/buildinfo.Date=${DATE}" >> $GITHUB_OUTPUT
+          echo "ver=${VERSION}" >> $GITHUB_OUTPUT
+
+      - name: Set up variables
+        id: vars
+        shell: bash
+        run: |
+          NAME="${{ env.APP }}_${{ matrix.goos }}_${{ matrix.goarch }}"
+          EXT=""
+          if [ "${{ matrix.goos }}" = "windows" ]; then EXT=".exe"; fi
+          echo "bin=${{ env.APP }}${EXT}" >> $GITHUB_OUTPUT
+          echo "name=${NAME}" >> $GITHUB_OUTPUT
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          go build -trimpath -ldflags "${{ steps.ld.outputs.ldflags }}" -o "${{ steps.vars.outputs.bin }}" ./cmd/ssh-sync
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          NAME="${{ steps.vars.outputs.name }}"
+          BIN="${{ steps.vars.outputs.bin }}"
+          if [[ "${{ matrix.goos }}" == "windows" ]]; then
+            zip -9 "dist/${NAME}.zip" "$BIN"
+            sha256sum "dist/${NAME}.zip" > "dist/${NAME}.zip.SHA256.txt"
+          else
+            tar czf "dist/${NAME}.tar.gz" "$BIN"
+            sha256sum "$BIN" "dist/${NAME}.tar.gz" > "dist/${NAME}.SHA256.txt"
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.vars.outputs.name }}
+          path: dist/*
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ./dist
+
+      - name: Show files
+        run: find ./dist -type f -maxdepth 3 -print
+
+      - name: Create Release & upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          prerelease: false
+          files: |
+            dist/**/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
