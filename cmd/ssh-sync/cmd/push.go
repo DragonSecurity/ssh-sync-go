@@ -49,12 +49,6 @@ var pushCmd = &cobra.Command{
 			return err
 		}
 
-		// also copy the built binary/script reference if present in PATH
-		if self := store.SelfPath(); self != "" {
-			_ = copyFile(self, store.ScriptCopyPath())
-			_ = os.Chmod(store.ScriptCopyPath(), 0o755)
-		}
-
 		// commit & push
 		r, err := git.PlainOpen(store.RepoDir())
 		if err != nil {
@@ -67,7 +61,6 @@ var pushCmd = &cobra.Command{
 		_, _ = w.Add(filepath.Base(store.BundleEncPath()))
 		_, _ = w.Add(filepath.Base(store.ManifestPath()))
 		_, _ = w.Add(filepath.Base(store.RecipientsPath()))
-		_, _ = w.Add(filepath.Base(store.ScriptCopyPath()))
 		_, _ = w.Commit("ssh-sync: update bundle & script "+time.Now().UTC().Format(time.RFC3339), &git.CommitOptions{
 			Author: &object.Signature{Name: "ssh-sync", Email: "ssh-sync@local", When: time.Now()},
 		})

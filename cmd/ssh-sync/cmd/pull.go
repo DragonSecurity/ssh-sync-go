@@ -37,8 +37,6 @@ func runPull(cmd *cobra.Command, args []string) error {
 	_ = wt.Pull(&git.PullOptions{RemoteName: "origin"})
 
 	if _, err := os.Stat(store.BundleEncPath()); err != nil {
-		// still attempt self-update
-		_ = store.SelfUpdate()
 		return fmt.Errorf("no %s in repo; run push first", filepath.Base(store.BundleEncPath()))
 	}
 
@@ -46,7 +44,6 @@ func runPull(cmd *cobra.Command, args []string) error {
 	defer os.Remove(tmp)
 
 	if err := ageutil.DecryptFile(store.BundleEncPath(), tmp, store.AgeIdentityPath()); err != nil {
-		_ = store.SelfUpdate()
 		return fmt.Errorf("decryption failed: %w", err)
 	}
 
@@ -78,7 +75,6 @@ func runPull(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if len(overwrites) > 0 {
-		_ = store.SelfUpdate()
 		return fmt.Errorf("refusing to overwrite private-ish files: %v (re-run with --force)", overwrites)
 	}
 
@@ -92,10 +88,6 @@ func runPull(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println("Applied bundle to ~/.ssh")
-	// self-update
-	if err := store.SelfUpdate(); err == nil {
-		// optional message already printed
-	}
 	return nil
 }
 

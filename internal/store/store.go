@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -20,7 +19,6 @@ func ManifestPath() string      { return filepath.Join(RepoDir(), "manifest.txt"
 func RecipientsPath() string    { return filepath.Join(RepoDir(), "recipients.txt") }
 func BundlePlainPath() string   { return filepath.Join(RepoDir(), "bundle.tgz") }
 func BundleEncPath() string     { return filepath.Join(RepoDir(), "bundle.tgz.age") }
-func ScriptCopyPath() string    { return filepath.Join(RepoDir(), "ssh-sync") }
 func ManagedConfigPath() string { return filepath.Join(SSHDir(), "ssh_sync.conf") }
 
 func AgeIdentityPath() string {
@@ -28,11 +26,6 @@ func AgeIdentityPath() string {
 		return v
 	}
 	return filepath.Join(Home(), ".config", "age", "key.txt")
-}
-
-func SelfPath() string {
-	p, _ := exec.LookPath("ssh-sync")
-	return p
 }
 
 func EnsureRepo() error {
@@ -142,34 +135,6 @@ func FixKeyPerms(dir string) error {
 		}
 		_ = os.Chmod(filepath.Join(dir, name), 0o600)
 	}
-	return nil
-}
-
-// SelfUpdate replaces installed ssh-sync with repo copy if changed.
-func SelfUpdate() error {
-	repoScript := ScriptCopyPath()
-	self := SelfPath()
-	if self == "" {
-		return nil
-	}
-	if _, err := os.Stat(repoScript); err != nil {
-		return nil
-	}
-	src, _ := os.ReadFile(repoScript)
-	dst, _ := os.ReadFile(self)
-	if string(src) == string(dst) {
-		return nil
-	}
-	backup := self + ".bak"
-	_ = os.WriteFile(backup, dst, 0o755)
-	tmp := self + ".tmp"
-	if err := os.WriteFile(tmp, src, 0o755); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, self); err != nil {
-		return err
-	}
-	fmt.Println("Updated ssh-sync (backup at", backup+")")
 	return nil
 }
 
