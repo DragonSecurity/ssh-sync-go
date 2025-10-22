@@ -9,29 +9,20 @@ permissions:
   contents: write
 
 env:
-  GO_VERSION: "1.25.x"
-  APP: "ssh-sync"    # binary name
+  GO_VERSION: "1.25.3"
+  APP: "ssh-sync"   # CLI binary name
 
 jobs:
-  build:
-    name: Build CLI (${{ matrix.goos }}/${{ matrix.goarch }})
-    runs-on: ${{ matrix.runner }}
+  build-linux:
+    name: Build CLI (Linux ${{ matrix.arch }})
+    runs-on: ubuntu-24.04
     strategy:
-      fail-fast: false
       matrix:
-        include:
-          - { goos: linux,   goarch: amd64, runner: ubuntu-24.04 }
-          - { goos: linux,   goarch: arm64, runner: ubuntu-24.04 }
-          - { goos: darwin,  goarch: amd64, runner: macos-14 }
-          - { goos: darwin,  goarch: arm64, runner: macos-14 }
-          - { goos: windows, goarch: amd64, runner: windows-latest }
+        arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
-
-      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: ${{ env.GO_VERSION }}, cache: true }
 
       - name: Compute ldflags
         id: ld
@@ -43,49 +34,110 @@ jobs:
           echo "ldflags=-X github.com/you/ssh-sync-go/internal/buildinfo.Version=${VERSION} -X github.com/you/ssh-sync-go/internal/buildinfo.Commit=${COMMIT} -X github.com/you/ssh-sync-go/internal/buildinfo.Date=${DATE}" >> $GITHUB_OUTPUT
           echo "ver=${VERSION}" >> $GITHUB_OUTPUT
 
-      - name: Set up variables
-        id: vars
+      - name: Build
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags "${{ steps.ld.outputs.ldflags }}" -o "${{ env.APP }}" ./cmd/${{ env.APP }}
+          TAR="dist/${{ env.APP }}_linux_${{ matrix.arch }}.tar.gz"
+          tar czf "$TAR" "${{ env.APP }}"
+          sha256sum "${{ env.APP }}" "$TAR" > "dist/${{ env.APP }}_linux_${{ matrix.arch }}.SHA256.txt"
+          rm -f "${{ env.APP }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+
+  build-macos:
+    name: Build CLI (macOS ${{ matrix.arch }})
+    runs-on: macos-14
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: ${{ env.GO_VERSION }}, cache: true }
+
+      - name: Compute ldflags
+        id: ld
         shell: bash
         run: |
-          NAME="${{ env.APP }}_${{ matrix.goos }}_${{ matrix.goarch }}"
-          EXT=""
-          if [ "${{ matrix.goos }}" = "windows" ]; then EXT=".exe"; fi
-          echo "bin=${{ env.APP }}${EXT}" >> $GITHUB_OUTPUT
-          echo "name=${NAME}" >> $GITHUB_OUTPUT
+          VERSION="${GITHUB_REF_NAME#v}"
+          COMMIT="$(git rev-parse --short=8 HEAD || true)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "ldflags=-X github.com/you/ssh-sync-go/internal/buildinfo.Version=${VERSION} -X github.com/you/ssh-sync-go/internal/buildinfo.Commit=${COMMIT} -X github.com/you/ssh-sync-go/internal/buildinfo.Date=${DATE}" >> $GITHUB_OUTPUT
+          echo "ver=${VERSION}" >> $GITHUB_OUTPUT
 
       - name: Build
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: |
-          go build -trimpath -ldflags "${{ steps.ld.outputs.ldflags }}" -o "${{ steps.vars.outputs.bin }}" ./cmd/ssh-sync
-
-      - name: Package
-        shell: bash
+          GOOS: darwin
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          NAME="${{ steps.vars.outputs.name }}"
-          BIN="${{ steps.vars.outputs.bin }}"
-          if [[ "${{ matrix.goos }}" == "windows" ]]; then
-            zip -9 "dist/${NAME}.zip" "$BIN"
-            sha256sum "dist/${NAME}.zip" > "dist/${NAME}.zip.SHA256.txt"
-          else
-            tar czf "dist/${NAME}.tar.gz" "$BIN"
-            sha256sum "$BIN" "dist/${NAME}.tar.gz" > "dist/${NAME}.SHA256.txt"
-          fi
+          go build -trimpath -ldflags "${{ steps.ld.outputs.ldflags }}" -o "${{ env.APP }}" ./cmd/${{ env.APP }}
+          TAR="dist/${{ env.APP }}_darwin_${{ matrix.arch }}.tar.gz"
+          tar czf "$TAR" "${{ env.APP }}"
+          # macOS uses shasum, not sha256sum
+          shasum -a 256 "${{ env.APP }}" "$TAR" > "dist/${{ env.APP }}_darwin_${{ matrix.arch }}.SHA256.txt"
+          rm -f "${{ env.APP }}"
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.vars.outputs.name }}
+          name: darwin-${{ matrix.arch }}
+          path: dist/*
+
+  build-windows:
+    name: Build CLI (Windows amd64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: ${{ env.GO_VERSION }}, cache: true }
+
+      - name: Compute ldflags
+        id: ld
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          COMMIT="$(git rev-parse --short=8 HEAD || true)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "ldflags=-X github.com/you/ssh-sync-go/internal/buildinfo.Version=${VERSION} -X github.com/you/ssh-sync-go/internal/buildinfo.Commit=${COMMIT} -X github.com/you/ssh-sync-go/internal/buildinfo.Date=${DATE}" >> $GITHUB_OUTPUT
+          echo "ver=${VERSION}" >> $GITHUB_OUTPUT
+
+      - name: Build & Package
+        shell: pwsh
+        env:
+          LDFLAGS: ${{ steps.ld.outputs.ldflags }}
+        run: |
+          $Env:GOOS = "windows"
+          $Env:GOARCH = "amd64"
+          $Env:CGO_ENABLED = "0"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          go build -trimpath -ldflags "$env:LDFLAGS" -o "${{ env.APP }}.exe" ./cmd/${{ env.APP }}
+          $zip = "dist/${{ env.APP }}_windows_amd64.zip"
+          Compress-Archive -Path "${{ env.APP }}.exe" -DestinationPath $zip -Force
+          $sum = "dist/${{ env.APP }}_windows_amd64.SHA256.txt"
+          (Get-FileHash -Algorithm SHA256 "${{ env.APP }}.exe").Hash + "  ${{ env.APP }}.exe" | Out-File -Encoding ascii $sum
+          (Get-FileHash -Algorithm SHA256 $zip).Hash + "  $([IO.Path]::GetFileName($zip))" | Out-File -Encoding ascii -Append $sum
+          Remove-Item "${{ env.APP }}.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-amd64
           path: dist/*
 
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@v4
         with:
           path: ./dist
 
@@ -98,6 +150,10 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            dist/**/*
+            dist/linux-amd64/**
+            dist/linux-arm64/**
+            dist/darwin-amd64/**
+            dist/darwin-arm64/**
+            dist/windows-amd64/**
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
