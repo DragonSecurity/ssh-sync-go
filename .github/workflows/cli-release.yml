@@ -52,7 +52,7 @@ jobs:
           sha256sum "${{ env.APP }}" "$TAR" > "dist/${{ env.APP }}_linux_${{ matrix.arch }}.SHA256.txt"
           rm -f "${{ env.APP }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: linux-${{ matrix.arch }}
           path: dist/*
@@ -95,7 +95,7 @@ jobs:
           shasum -a 256 "${{ env.APP }}" "$TAR" > "dist/${{ env.APP }}_darwin_${{ matrix.arch }}.SHA256.txt"
           rm -f "${{ env.APP }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: darwin-${{ matrix.arch }}
           path: dist/*
@@ -138,7 +138,7 @@ jobs:
           (Get-FileHash -Algorithm SHA256 $zip).Hash + "  $([IO.Path]::GetFileName($zip))" | Out-File -Encoding ascii -Append $sum
           Remove-Item "${{ env.APP }}.exe"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: windows-amd64
           path: dist/*
@@ -151,7 +151,7 @@ jobs:
       - build-windows
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           path: ./dist
 
