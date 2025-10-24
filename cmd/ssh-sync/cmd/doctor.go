@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/DragonSecurity/ssh-sync-go/internal/ageutil"
 	"github.com/DragonSecurity/ssh-sync-go/internal/store"
 	"github.com/go-git/go-git/v5"
 	"github.com/spf13/cobra"
@@ -15,7 +16,7 @@ import (
 func init() {
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "doctor",
-		Short: "Run a full health check (age, git, includes, perms, recipients, bundle)",
+		Short: "Run a full health check (age, git, branch, includes, perms, recipients, bundle)",
 		RunE:  runDoctor,
 	})
 }
@@ -37,16 +38,18 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		checks = append(checks, check{"Repo initialized", true, store.RepoDir(), ""})
 	}
 
-	// git remote origin
+	// Active branch
+	checks = append(checks, check{"Branch", true, currentBranch(), ""})
+
+	// git remote origin & fetch
 	if r, err := git.PlainOpen(store.RepoDir()); err == nil {
 		if rem, err := r.Remote("origin"); err == nil && len(rem.Config().URLs) > 0 {
 			checks = append(checks, check{"Remote 'origin'", true, rem.Config().URLs[0], ""})
 		} else {
 			checks = append(checks, check{"Remote 'origin'", false, "missing", "git -C ~/.ssh-sync/repo remote add origin <url>"})
 		}
-		// fetch test
 		err = r.Fetch(&git.FetchOptions{RemoteName: "origin"})
-		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "already up-to-date") {
+		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "already up-to-date") && !strings.Contains(strings.ToLower(err.Error()), "up to date") {
 			checks = append(checks, check{"Fetch from origin", false, err.Error(), "check network/credentials"})
 		} else {
 			checks = append(checks, check{"Fetch from origin", true, "ok", ""})
@@ -55,18 +58,40 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		checks = append(checks, check{"Git repo openable", false, err.Error(), ""})
 	}
 
-	// age
-	if !store.FileExists(store.AgeIdentityPath()) {
-		checks = append(checks, check{"Age identity", false, "missing at " + store.AgeIdentityPath(), "ssh-sync keygen"})
+	// age identity present
+	idPath := store.AgeIdentityPath()
+	if !store.FileExists(idPath) {
+		checks = append(checks, check{"Age identity", false, "missing at " + idPath, "ssh-sync keygen"})
 	} else {
-		checks = append(checks, check{"Age identity", true, store.AgeIdentityPath(), ""})
+		checks = append(checks, check{"Age identity", true, idPath, ""})
 	}
 
-	// recipients
-	if recips, err := store.ReadRecipients(); err != nil || len(recips) == 0 {
+	// recipients present + count
+	recips, recErr := store.ReadRecipients()
+	if recErr != nil || len(recips) == 0 {
 		checks = append(checks, check{"Recipients", false, "none in " + store.RecipientsPath(), "echo age1... >> ~/.ssh-sync/repo/recipients.txt"})
 	} else {
 		checks = append(checks, check{"Recipients", true, fmt.Sprintf("%d recipients", len(recips)), ""})
+	}
+
+	// Ensure identity public key(s) are in recipients.txt
+	if store.FileExists(idPath) && recErr == nil {
+		identsRecs, err := ageutil.ExportRecipients(idPath, "") // returns string of recipients\n
+		if err != nil {
+			checks = append(checks, check{"Identity ↔ Recipients", false, "failed to parse identity: " + err.Error(), ""})
+		} else {
+			missing := diffMissing(linesSplit(identsRecs), recips)
+			if len(missing) == 0 {
+				checks = append(checks, check{"Identity ↔ Recipients", true, "identity recipients present", ""})
+			} else {
+				checks = append(checks, check{
+					"Identity ↔ Recipients",
+					false,
+					"missing: " + strings.Join(missing, ", "),
+					`for r in ` + strings.Join(missing, " ") + `; do echo "$r" >> ~/.ssh-sync/repo/recipients.txt; done`,
+				})
+			}
+		}
 	}
 
 	// include managed file
@@ -130,7 +155,6 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 			`export EDITOR="nano"  # or vim, code -w, etc.`,
 		})
 	} else {
-		// If env var not set, show that we'll use default vi (or whatever DefaultEditor picks)
 		if os.Getenv("EDITOR") == "" {
 			checks = append(checks, check{"$EDITOR set", true, "using default: " + editor, `export EDITOR="vim"`})
 		} else {
@@ -159,4 +183,33 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
+}
+
+func linesSplit(s string) []string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func diffMissing(idRecs, fileRecs []string) []string {
+	set := map[string]struct{}{}
+	for _, r := range fileRecs {
+		set[strings.TrimSpace(r)] = struct{}{}
+	}
+	var missing []string
+	for _, r := range idRecs {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		if _, ok := set[r]; !ok {
+			missing = append(missing, r)
+		}
+	}
+	return missing
 }

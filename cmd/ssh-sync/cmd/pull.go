@@ -12,12 +12,15 @@ import (
 	"github.com/DragonSecurity/ssh-sync-go/internal/ageutil"
 	"github.com/DragonSecurity/ssh-sync-go/internal/store"
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/spf13/cobra"
 )
 
 var forcePull bool
 
 func runPull(cmd *cobra.Command, args []string) error {
+	branch := currentBranch()
 	if err := store.EnsureRepo(); err != nil {
 		return err
 	}
@@ -25,30 +28,37 @@ func runPull(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// git pull
+	// Fetch & checkout branch
 	r, err := git.PlainOpen(store.RepoDir())
 	if err != nil {
 		return err
 	}
-	if err := r.Fetch(&git.FetchOptions{RemoteName: "origin"}); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already up-to-date") && !strings.Contains(err.Error(), "up to date") {
-		// ignore if already up to date or no remote
-	}
+	ref := plumbing.NewBranchReferenceName(branch)
+	_ = r.Fetch(&git.FetchOptions{
+		RemoteName: "origin",
+		RefSpecs:   []config.RefSpec{config.RefSpec(fmt.Sprintf("+refs/heads/%[1]s:refs/remotes/origin/%[1]s", branch))},
+		Tags:       git.NoTags,
+		Force:      true,
+	})
 	wt, _ := r.Worktree()
-	_ = wt.Pull(&git.PullOptions{RemoteName: "origin"})
+	_ = wt.Checkout(&git.CheckoutOptions{
+		Branch: ref,
+		Force:  true,
+	})
 
 	if _, err := os.Stat(store.BundleEncPath()); err != nil {
 		return fmt.Errorf("no %s in repo; run push first", filepath.Base(store.BundleEncPath()))
 	}
 
-	tmp := filepath.Join(os.TempDir(), "ssh-sync-pull-"+time.Now().Format("150405")+".tgz")
-	defer os.Remove(tmp)
-
-	if err := ageutil.DecryptFile(store.BundleEncPath(), tmp, store.AgeIdentityPath()); err != nil {
+	// Decrypt to tmp tar
+	tmpTar := filepath.Join(os.TempDir(), "ssh-sync-pull-"+time.Now().Format("150405")+".tgz")
+	if err := ageutil.DecryptFile(store.BundleEncPath(), tmpTar, store.AgeIdentityPath()); err != nil {
 		return fmt.Errorf("decryption failed: %w", err)
 	}
+	defer os.Remove(tmpTar)
 
-	// Would-overwrite check by peeking tar
-	f, err := os.Open(tmp)
+	// Preflight: detect overwrites of private-ish files unless --force
+	f, err := os.Open(tmpTar)
 	if err != nil {
 		return err
 	}
@@ -67,22 +77,28 @@ func runPull(cmd *cobra.Command, args []string) error {
 			break
 		}
 		base := filepath.Base(h.Name)
-		if base == "" || base == "config" || base == "known_hosts" || strings.HasSuffix(base, ".pub") {
+		if base == "" {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(store.SSHDir(), base)); err == nil && !forcePull {
+		// treat authorized_keys & private keys as private-ish
+		if strings.HasSuffix(base, ".pub") {
+			continue
+		}
+		target := filepath.Join(store.SSHDir(), base)
+		if _, statErr := os.Stat(target); statErr == nil && !forcePull {
 			overwrites = append(overwrites, base)
 		}
 	}
 	if len(overwrites) > 0 {
-		return fmt.Errorf("refusing to overwrite private-ish files: %v (re-run with --force)", overwrites)
+		return fmt.Errorf("refusing to overwrite existing files: %v (re-run with --force)", overwrites)
 	}
 
-	// Extract
-	if err := store.ExtractTarToDir(tmp, store.SSHDir()); err != nil {
+	// Extract tar into ~/.ssh
+	if err := store.ExtractTarToDir(tmpTar, store.SSHDir()); err != nil {
 		return err
 	}
-	// perms
+
+	// Fix strict perms
 	if err := store.FixKeyPerms(store.SSHDir()); err != nil {
 		return err
 	}
@@ -92,11 +108,11 @@ func runPull(cmd *cobra.Command, args []string) error {
 }
 
 func init() {
-	p := &cobra.Command{
+	c := &cobra.Command{
 		Use:   "pull",
 		Short: "Pull, decrypt, and apply to ~/.ssh (safe by default)",
 		RunE:  runPull,
 	}
-	p.Flags().BoolVar(&forcePull, "force", false, "allow overwriting existing private keys")
-	rootCmd.AddCommand(p)
+	c.Flags().BoolVar(&forcePull, "force", false, "allow overwriting existing files (private keys/authorized_keys)")
+	rootCmd.AddCommand(c)
 }

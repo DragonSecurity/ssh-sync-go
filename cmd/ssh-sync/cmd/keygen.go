@@ -4,108 +4,102 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
-	"filippo.io/age"
+	"github.com/DragonSecurity/ssh-sync-go/internal/ageutil"
 	"github.com/DragonSecurity/ssh-sync-go/internal/store"
+	"github.com/DragonSecurity/ssh-sync-go/internal/util"
 	"github.com/spf13/cobra"
 )
 
-var force bool
+var (
+	keygenOut    string
+	keygenForce  bool
+	keygenToRecs bool // -y behavior
+)
 
 func runKeygen(cmd *cobra.Command, args []string) error {
-	path := store.AgeIdentityPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	// Mode A: Convert identity → recipients (like `age-keygen -y`)
+	if keygenToRecs {
+		var inPath string
+		if len(args) > 0 && args[0] != "" {
+			inPath = args[0]
+		} else {
+			// Default to the normal identity location
+			inPath = store.AgeIdentityPath()
+		}
+
+		outPath := keygenOut // may be empty => print to stdout
+		result, err := ageutil.ExportRecipients(inPath, outPath)
+		if err != nil {
+			return err
+		}
+		// If no output file, print to stdout
+		if outPath == "" {
+			// result is recipients text
+			fmt.Print(result)
+		} else {
+			fmt.Printf("Wrote recipients to %s\n", result)
+		}
+		return nil
+	}
+
+	// Mode B: Generate a new identity
+	out := keygenOut
+	if out == "" {
+		out = store.AgeIdentityPath()
+	}
+	pub, path, err := ageutil.GenerateIdentity(out, keygenForce)
+	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(path); err == nil && !force {
-		fmt.Println("Age identity already exists at", path)
-		fmt.Println("\nPublic key:")
-		return showPub(path)
-	}
-	if force {
-		if _, err := os.Stat(path); err == nil {
-			bak := path + ".bak." + time.Now().UTC().Format("20060102-150405")
-			_ = copyFile(path, bak)
-			_ = os.Remove(path)
-			fmt.Println("Backed up old identity to", bak)
+
+	// Friendly output similar to age-keygen
+	fmt.Printf("Age identity written to %s\n", path)
+	fmt.Printf("Public key: %s\n", pub)
+
+	// If this is the default key location and recipients.txt exists, offer to append
+	recipFile := store.RecipientsPath()
+	if _, err := os.Stat(recipFile); err == nil {
+		// Append if missing
+		if err := util.EnsureRecipientInFile(pub, recipFile); err == nil {
+			fmt.Printf("Ensured recipient present in %s\n", recipFile)
+		}
+	} else {
+		// Create recipients.txt with this single recipient
+		if err := os.MkdirAll(filepath.Dir(recipFile), 0o755); err == nil {
+			_ = os.WriteFile(recipFile, []byte(pub+"\n"), 0o644)
+			fmt.Printf("Created %s with your public key.\n", recipFile)
 		}
 	}
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	fmt.Fprintf(f, "# created: %s\n", time.Now().Format(time.RFC3339))
-	fmt.Fprintf(f, "# public key: %s\n", id.Recipient())
-	fmt.Fprintln(f, id.String())
-	fmt.Println("✅ Age key created at", path)
-	fmt.Println("Public key:", id.Recipient())
 	return nil
-}
-
-func showPub(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	// try to extract comment first
-	for _, line := range splitLines(string(data)) {
-		const p = "# public key: "
-		if len(line) > len(p) && line[:len(p)] == p {
-			fmt.Println(line[len(p):])
-			return nil
-		}
-	}
-	// fallback: parse identity to recipient
-	id, err := age.ParseX25519Identity(string(data))
-	if err != nil {
-		return err
-	}
-	fmt.Println(id.Recipient())
-	return nil
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	_, err = out.ReadFrom(in)
-	return err
-}
-
-func splitLines(s string) []string {
-	var out []string
-	start := 0
-	for i, r := range s {
-		if r == '\n' {
-			out = append(out, s[start:i])
-			start = i + 1
-		}
-	}
-	if start <= len(s)-1 {
-		out = append(out, s[start:])
-	}
-	return out
 }
 
 func init() {
-	k := &cobra.Command{
-		Use:   "keygen",
-		Short: "Create (or show) the age identity used for encryption/decryption",
-		RunE:  runKeygen,
+	c := &cobra.Command{
+		Use:   "keygen [INPUT]",
+		Short: "Generate a new age identity or convert identity to recipients (-y)",
+		Long: `Generate a new age identity (X25519) and write it to a file, or convert an existing identity to recipients.
+
+Examples:
+  # Generate at default location (~/.config/age/key.txt)
+  ssh-sync keygen
+
+  # Overwrite existing identity (dangerous if you don't back it up!)
+  ssh-sync keygen --force
+
+  # Generate to a specific path
+  ssh-sync keygen -o /tmp/key.txt
+
+  # Convert identity to recipients (like age-keygen -y)
+  ssh-sync keygen -y ~/.config/age/key.txt
+  ssh-sync keygen -y -o recipients.txt
+`,
+		RunE: runKeygen,
 	}
-	k.Flags().BoolVar(&force, "force", false, "overwrite any existing identity (backs up previous)")
-	rootCmd.AddCommand(k)
+
+	c.Flags().StringVarP(&keygenOut, "output", "o", "", "Write result to OUTPUT (identity by default, or recipients with -y)")
+	c.Flags().BoolVar(&keygenForce, "force", false, "Overwrite existing identity file")
+	c.Flags().BoolVarP(&keygenToRecs, "recipient", "y", false, "Convert identity to recipients (like age-keygen -y). If INPUT omitted, uses default identity path")
+
+	rootCmd.AddCommand(c)
 }
