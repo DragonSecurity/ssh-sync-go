@@ -15,9 +15,9 @@ COMMIT             ?= $(shell git rev-parse --short=8 HEAD 2>/dev/null || echo u
 DATE               ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # ldflags for CLI buildinfo
-LDFLAGS_CLI := -X github.com/you/ssh-sync-go/internal/buildinfo.Version=$(VERSION) \
-               -X github.com/you/ssh-sync-go/internal/buildinfo.Commit=$(COMMIT) \
-               -X github.com/you/ssh-sync-go/internal/buildinfo.Date=$(DATE)
+LDFLAGS_CLI := -X github.com/DragonSecurity/ssh-sync-go/internal/buildinfo.Version=$(VERSION) \
+               -X github.com/DragonSecurity/ssh-sync-go/internal/buildinfo.Commit=$(COMMIT) \
+               -X github.com/DragonSecurity/ssh-sync-go/internal/buildinfo.Date=$(DATE)
 
 # Output directories
 BIN_DIR := build/bin
