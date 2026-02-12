@@ -22,9 +22,9 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -52,7 +52,7 @@ jobs:
           sha256sum "${{ env.APP }}" "$TAR" > "dist/${{ env.APP }}_linux_${{ matrix.arch }}.SHA256.txt"
           rm -f "${{ env.APP }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-${{ matrix.arch }}
           path: dist/*
@@ -64,9 +64,9 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -95,7 +95,7 @@ jobs:
           shasum -a 256 "${{ env.APP }}" "$TAR" > "dist/${{ env.APP }}_darwin_${{ matrix.arch }}.SHA256.txt"
           rm -f "${{ env.APP }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: darwin-${{ matrix.arch }}
           path: dist/*
@@ -104,9 +104,9 @@ jobs:
     name: Build CLI (Windows amd64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -138,7 +138,7 @@ jobs:
           (Get-FileHash -Algorithm SHA256 $zip).Hash + "  $([IO.Path]::GetFileName($zip))" | Out-File -Encoding ascii -Append $sum
           Remove-Item "${{ env.APP }}.exe"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-amd64
           path: dist/*
@@ -151,7 +151,7 @@ jobs:
       - build-windows
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           path: ./dist
 
