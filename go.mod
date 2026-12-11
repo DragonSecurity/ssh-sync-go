@@ -4,9 +4,9 @@ go 1.27.4
 
 require (
 	filippo.io/age v1.4.0
-	github.com/charmbracelet/bubbles v1.0.1
-	github.com/charmbracelet/bubbletea v1.3.11
-	github.com/charmbracelet/lipgloss v1.1.1
+	github.com/charmbracelet/bubbles/v2 v2.2.2
+	github.com/charmbracelet/bubbletea/v2 v2.2.0
+	github.com/charmbracelet/lipgloss/v2 v2.1.1
 	github.com/go-git/go-git/v5 v5.19.4
 	github.com/spf13/cobra v1.10.2
 )
