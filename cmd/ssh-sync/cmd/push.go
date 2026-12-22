@@ -1,19 +1,20 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/DragonSecurity/ssh-sync-go/internal/ageutil"
+	"github.com/DragonSecurity/ssh-sync-go/internal/gitsync"
 	"github.com/DragonSecurity/ssh-sync-go/internal/store"
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/spf13/cobra"
 )
+
+var errDiverged = errors.New("this machine and origin both have bundles the other lacks; " +
+	"run 'ssh-sync pull --take-remote' (your commits are kept on a backup branch), then push")
 
 func runPush(cmd *cobra.Command, args []string) error {
 	branch := currentBranch()
@@ -24,60 +25,51 @@ func runPush(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Read manifest and collect bundle paths
-	relPaths, err := store.BundlePathsFromManifest()
+	// A bundle replaces the previous one whole, so never build on a stale base.
+	g, err := gitsync.Open(store.RepoDir(), branch)
+	if err != nil {
+		return err
+	}
+	if err := g.Fetch(); err != nil {
+		return err
+	}
+	st, err := g.State()
+	if err != nil {
+		return err
+	}
+	switch st {
+	case gitsync.Behind:
+		return errors.New("origin has a newer bundle; run 'ssh-sync pull' first")
+	case gitsync.Diverged:
+		return errDiverged
+	}
+
+	relPaths, missing, err := store.BundlePathsFromManifest()
 	if err != nil {
 		return fmt.Errorf("manifest: %w", err)
 	}
+	if len(missing) > 0 {
+		fmt.Printf("Not in ~/.ssh, skipped: %s\n", strings.Join(missing, ", "))
+	}
 	if len(relPaths) == 0 {
-		return fmt.Errorf("manifest is empty: %s", store.ManifestPath())
+		return fmt.Errorf("nothing in ~/.ssh matches the manifest: %s", store.ManifestPath())
 	}
-
-	// Build plaintext tar at tmp
-	tmpTar := filepath.Join(os.TempDir(), "ssh-sync-"+time.Now().Format("20060102-150405")+".tgz")
-	if err := store.CreateTarFromList(store.SSHDir(), relPaths, tmpTar); err != nil {
-		return fmt.Errorf("create tar: %w", err)
+	plain, err := store.BuildBundle(store.SSHDir(), relPaths)
+	if err != nil {
+		return fmt.Errorf("build bundle: %w", err)
 	}
-	defer os.Remove(tmpTar)
-
-	// Encrypt to repo
-	if err := ageutil.EncryptFile(tmpTar, store.BundleEncPath(), store.RecipientsPath()); err != nil {
+	if err := ageutil.Encrypt(plain, store.BundleEncPath(), store.RecipientsPath()); err != nil {
 		return fmt.Errorf("encrypt: %w", err)
 	}
 
-	// Commit & push to chosen branch
-	r, err := git.PlainOpen(store.RepoDir())
-	if err != nil {
-		return err
-	}
-	wt, err := r.Worktree()
-	if err != nil {
-		return err
-	}
-
-	_, _ = wt.Add(filepath.Base(store.BundleEncPath()))
-	_, _ = wt.Add(filepath.Base(store.ManifestPath()))
-	_, _ = wt.Add(filepath.Base(store.RecipientsPath()))
-
 	msg := "ssh-sync: update bundle " + time.Now().UTC().Format(time.RFC3339)
-	if _, err := wt.Commit(msg, &git.CommitOptions{}); err != nil && !strings.Contains(err.Error(), "nothing to commit") {
+	if err := g.CommitAndPush(msg,
+		filepath.Base(store.BundleEncPath()),
+		filepath.Base(store.ManifestPath()),
+		filepath.Base(store.RecipientsPath()),
+	); err != nil {
 		return err
 	}
-
-	// Ensure branch exists locally
-	ref := plumbing.NewBranchReferenceName(branch)
-	_ = wt.Checkout(&git.CheckoutOptions{
-		Branch: ref,
-		Force:  true,
-	})
-	// Push just that branch
-	if err := r.Push(&git.PushOptions{
-		RemoteName: "origin",
-		RefSpecs:   []config.RefSpec{config.RefSpec(fmt.Sprintf("refs/heads/%[1]s:refs/heads/%[1]s", branch))},
-	}); err != nil && !strings.Contains(strings.ToLower(err.Error()), "up to date") {
-		return err
-	}
-
 	fmt.Printf("Pushed encrypted bundle to remote (branch %q).\n", branch)
 	return nil
 }

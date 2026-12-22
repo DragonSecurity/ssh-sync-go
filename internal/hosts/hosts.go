@@ -3,9 +3,12 @@ package hosts
 import (
 	"bufio"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -17,112 +20,188 @@ type Host struct {
 	Port         string
 	IdentityFile string
 	ProxyJump    string
-	Extras       map[string]string // arbitrary key=val
+	Extras       map[string][]string // any other directive; ssh allows repeats
+	Source       string              // set for hosts owned by import-hosts
+	Comments     []string            // "#" lines belonging to the block
 }
 
-// Parse a simple ssh config subset from a managed file.
+const (
+	header       = "# Managed by ssh-sync. Edit with 'ssh-sync add-host' etc."
+	sourcePrefix = "# ssh-sync source: "
+)
+
+var kvRe = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(.+)$`)
+
+// Load reads a managed ssh config file. A missing file is an empty list.
 func Load(path string) ([]Host, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return []Host{}, nil
-	}
 	f, err := os.Open(path)
-	if err != nil {
+	if os.IsNotExist(err) {
+		return []Host{}, nil
+	} else if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	list, err := Parse(f)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return list, nil
+}
 
-	var hosts []Host
+// Parse reads Host blocks. Anything it could not write back faithfully (Match blocks,
+// directives outside a Host) is an error, because callers rewrite the whole file.
+func Parse(r io.Reader) ([]Host, error) {
+	var list []Host
 	var cur *Host
-	kvRe := regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9]+)\s+(.*?)\s*$`)
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
+	var pending []string // comments seen since the last directive
+	source := ""
+	flush := func() {
+		if cur != nil {
+			list = appendOrReplace(list, *cur)
+		}
+	}
+	sc := bufio.NewScanner(r)
+	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || line == header {
 			continue
 		}
-		if strings.HasPrefix(line, "Host ") {
-			name := strings.TrimSpace(strings.TrimPrefix(line, "Host"))
-			if cur != nil && cur.Name != "" {
-				hosts = appendOrReplace(hosts, *cur)
-			}
-			cur = &Host{Name: name, Extras: map[string]string{}}
+		if s, ok := strings.CutPrefix(line, sourcePrefix); ok {
+			source = s
 			continue
 		}
-		if cur == nil {
-			// ignore lines outside Host blocks
+		if strings.HasPrefix(line, "#") {
+			pending = append(pending, line)
 			continue
 		}
-		if m := kvRe.FindStringSubmatch(line); m != nil {
-			key := strings.ToLower(m[1])
-			val := m[2]
-			switch key {
-			case "hostname":
-				cur.HostName = val
-			case "user":
-				cur.User = val
-			case "port":
-				cur.Port = val
-			case "identityfile":
-				cur.IdentityFile = expandTilde(val)
-			case "proxyjump":
-				cur.ProxyJump = val
-			default:
-				if cur.Extras == nil {
-					cur.Extras = map[string]string{}
-				}
-				cur.Extras[cTitle(key)] = val
-			}
+		m := kvRe.FindStringSubmatch(line)
+		if m == nil {
+			return nil, fmt.Errorf("line %d: cannot parse %q", n, line)
+		}
+		key, val := strings.ToLower(m[1]), m[2]
+		if key == "host" {
+			flush()
+			cur = &Host{Name: val, Extras: map[string][]string{}, Source: source, Comments: pending}
+			pending, source = nil, ""
+			continue
+		}
+		if key == "match" || cur == nil {
+			return nil, fmt.Errorf("line %d: only Host blocks are supported here; move %q to ~/.ssh/config", n, line)
+		}
+		cur.Comments = append(cur.Comments, pending...)
+		pending = nil
+		field := map[string]*string{
+			"hostname": &cur.HostName, "user": &cur.User, "port": &cur.Port,
+			"identityfile": &cur.IdentityFile, "proxyjump": &cur.ProxyJump,
+		}[key]
+		if key == "identityfile" {
+			val = expandTilde(val)
+		}
+		switch {
+		case field != nil && *field == "":
+			*field = val
+		case field != nil && key != "identityfile":
+			// ssh uses the first value; a repeat has no effect
+		default:
+			cur.Extras[cTitle(key)] = append(cur.Extras[cTitle(key)], val)
 		}
 	}
-	if cur != nil && cur.Name != "" {
-		hosts = appendOrReplace(hosts, *cur)
+	if cur != nil {
+		cur.Comments = append(cur.Comments, pending...)
 	}
-	return hosts, sc.Err()
+	flush()
+	return list, sc.Err()
 }
 
 func Save(path string, list []Host) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	// Sort by name for determinism
-	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	return os.WriteFile(path, []byte(Format(list)), 0o600)
+}
+
+// Format renders hosts sorted by name, patterns last: ssh takes the first value it finds,
+// so "Host *" defaults ahead of a specific host would override it.
+func Format(list []Host) string {
+	list = slices.Clone(list)
+	pattern := func(h Host) bool { return strings.ContainsAny(h.Name, "*?!") }
+	sort.SliceStable(list, func(i, j int) bool {
+		pi, pj := pattern(list[i]), pattern(list[j])
+		if pi != pj {
+			return pj
+		}
+		if pi {
+			return false // order between patterns is meaningful, keep it
+		}
+		return list[i].Name < list[j].Name
+	})
 	var b strings.Builder
-	b.WriteString("# Managed by ssh-sync. Edit with 'ssh-sync add-host' etc.\n")
+	b.WriteString(header + "\n")
+	line := func(k, v string) {
+		if v != "" {
+			fmt.Fprintf(&b, "  %s %s\n", k, v)
+		}
+	}
 	for _, h := range list {
 		if strings.TrimSpace(h.Name) == "" {
 			continue
 		}
-		b.WriteString(fmt.Sprintf("Host %s\n", h.Name))
-		if h.HostName != "" {
-			b.WriteString(fmt.Sprintf("  HostName %s\n", h.HostName))
+		for _, c := range h.Comments {
+			b.WriteString(c + "\n")
 		}
-		if h.User != "" {
-			b.WriteString(fmt.Sprintf("  User %s\n", h.User))
+		if h.Source != "" {
+			b.WriteString(sourcePrefix + h.Source + "\n")
 		}
-		if h.Port != "" {
-			b.WriteString(fmt.Sprintf("  Port %s\n", h.Port))
-		}
-		if h.IdentityFile != "" {
-			b.WriteString(fmt.Sprintf("  IdentityFile %s\n", collapseTilde(h.IdentityFile)))
-		}
-		if h.ProxyJump != "" {
-			b.WriteString(fmt.Sprintf("  ProxyJump %s\n", h.ProxyJump))
-		}
-		// extras (stable order)
-		keys := make([]string, 0, len(h.Extras))
-		for k := range h.Extras {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			v := h.Extras[k]
-			if v != "" {
-				b.WriteString(fmt.Sprintf("  %s %s\n", cTitle(k), v))
+		fmt.Fprintf(&b, "Host %s\n", h.Name)
+		line("HostName", h.HostName)
+		line("User", h.User)
+		line("Port", h.Port)
+		line("IdentityFile", collapseTilde(h.IdentityFile))
+		line("ProxyJump", h.ProxyJump)
+		for _, k := range slices.Sorted(maps.Keys(h.Extras)) {
+			for _, v := range h.Extras[k] {
+				line(cTitle(k), collapseTilde(v))
 			}
 		}
 		b.WriteString("\n")
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o600)
+	return b.String()
+}
+
+// Changes is what a Merge did, by host name.
+type Changes struct{ Added, Updated, Removed, Skipped []string }
+
+// Merge makes the hosts owned by source equal to incoming: new ones are added, changed ones
+// updated, vanished ones removed. Hosts owned by anyone else are never touched; a name
+// clash with one is reported as skipped.
+func Merge(list, incoming []Host, source string) ([]Host, Changes) {
+	var ch Changes
+	var out []Host
+	index := func(l []Host, name string) int {
+		return slices.IndexFunc(l, func(h Host) bool { return strings.EqualFold(h.Name, name) })
+	}
+	for _, h := range list {
+		if h.Source == source && index(incoming, h.Name) < 0 {
+			ch.Removed = append(ch.Removed, h.Name)
+			continue
+		}
+		out = append(out, h)
+	}
+	for _, h := range incoming {
+		h.Source = source
+		i := index(out, h.Name)
+		switch {
+		case i < 0:
+			out = append(out, h)
+			ch.Added = append(ch.Added, h.Name)
+		case out[i].Source != source:
+			ch.Skipped = append(ch.Skipped, h.Name)
+		case Format([]Host{out[i]}) != Format([]Host{h}):
+			out[i] = h
+			ch.Updated = append(ch.Updated, h.Name)
+		}
+	}
+	return out, ch
 }
 
 func Upsert(list []Host, item Host) []Host {
