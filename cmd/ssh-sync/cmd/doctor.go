@@ -8,18 +8,23 @@ import (
 	"strings"
 
 	"github.com/DragonSecurity/ssh-sync-go/internal/ageutil"
+	"github.com/DragonSecurity/ssh-sync-go/internal/gitsync"
 	"github.com/DragonSecurity/ssh-sync-go/internal/store"
 	"github.com/go-git/go-git/v5"
 	"github.com/spf13/cobra"
 )
 
 func init() {
-	rootCmd.AddCommand(&cobra.Command{
+	c := &cobra.Command{
 		Use:   "doctor",
 		Short: "Run a full health check (age, git, branch, includes, perms, recipients, bundle)",
 		RunE:  runDoctor,
-	})
+	}
+	c.Flags().BoolVar(&doctorFix, "fix", false, "add the missing Include line to ~/.ssh/config")
+	rootCmd.AddCommand(c)
 }
+
+var doctorFix bool
 
 type check struct {
 	name string
@@ -48,11 +53,24 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		} else {
 			checks = append(checks, check{"Remote 'origin'", false, "missing", "git -C ~/.ssh-sync/repo remote add origin <url>"})
 		}
-		err = r.Fetch(&git.FetchOptions{RemoteName: "origin"})
-		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "already up-to-date") && !strings.Contains(strings.ToLower(err.Error()), "up to date") {
+		if g, err := gitsync.Open(store.RepoDir(), currentBranch()); err != nil {
+			checks = append(checks, check{"Fetch from origin", false, err.Error(), ""})
+		} else if err := g.Fetch(); err != nil {
 			checks = append(checks, check{"Fetch from origin", false, err.Error(), "check network/credentials"})
 		} else {
 			checks = append(checks, check{"Fetch from origin", true, "ok", ""})
+			switch st, err := g.State(); {
+			case err != nil:
+				checks = append(checks, check{"In sync with origin", false, err.Error(), ""})
+			case st == gitsync.Behind:
+				checks = append(checks, check{"In sync with origin", false, "origin has newer bundles", "ssh-sync pull"})
+			case st == gitsync.Ahead:
+				checks = append(checks, check{"In sync with origin", false, "unpushed bundles", "ssh-sync push"})
+			case st == gitsync.Diverged:
+				checks = append(checks, check{"In sync with origin", false, "this machine and origin have diverged", "ssh-sync pull --take-remote"})
+			default:
+				checks = append(checks, check{"In sync with origin", true, "ok", ""})
+			}
 		}
 	} else {
 		checks = append(checks, check{"Git repo openable", false, err.Error(), ""})
@@ -94,9 +112,16 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// include managed file
-	if err := store.EnsureIncludeManaged(); err != nil {
+	// include managed file (checked only: doctor must not edit ~/.ssh/config unasked)
+	if doctorFix {
+		if err := store.EnsureIncludeManaged(); err != nil {
+			checks = append(checks, check{"Include ssh_sync.conf", false, err.Error(), ""})
+		}
+	}
+	if ok, err := store.IncludeActive(); err != nil {
 		checks = append(checks, check{"Include ssh_sync.conf", false, err.Error(), ""})
+	} else if !ok {
+		checks = append(checks, check{"Include ssh_sync.conf", false, "not included for all hosts (missing, or below a Host line)", "ssh-sync doctor --fix"})
 	} else {
 		checks = append(checks, check{"Include ssh_sync.conf", true, filepath.Join(store.SSHDir(), "config") + " includes ssh_sync.conf", ""})
 	}

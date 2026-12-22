@@ -1,8 +1,7 @@
 package cmd
 
 import (
-	"archive/tar"
-	"compress/gzip"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,17 +9,14 @@ import (
 	"time"
 
 	"github.com/DragonSecurity/ssh-sync-go/internal/ageutil"
+	"github.com/DragonSecurity/ssh-sync-go/internal/gitsync"
 	"github.com/DragonSecurity/ssh-sync-go/internal/store"
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/spf13/cobra"
 )
 
-var forcePull bool
+var forcePull, takeRemote bool
 
 func runPull(cmd *cobra.Command, args []string) error {
-	branch := currentBranch()
 	if err := store.EnsureRepo(); err != nil {
 		return err
 	}
@@ -28,82 +24,93 @@ func runPull(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Fetch & checkout branch
-	r, err := git.PlainOpen(store.RepoDir())
+	g, err := gitsync.Open(store.RepoDir(), currentBranch())
 	if err != nil {
 		return err
 	}
-	ref := plumbing.NewBranchReferenceName(branch)
-	_ = r.Fetch(&git.FetchOptions{
-		RemoteName: "origin",
-		RefSpecs:   []config.RefSpec{config.RefSpec(fmt.Sprintf("+refs/heads/%[1]s:refs/remotes/origin/%[1]s", branch))},
-		Tags:       git.NoTags,
-		Force:      true,
-	})
-	wt, _ := r.Worktree()
-	_ = wt.Checkout(&git.CheckoutOptions{
-		Branch: ref,
-		Force:  true,
-	})
+	if err := g.Fetch(); err != nil {
+		return err
+	}
+	st, err := g.State()
+	if err != nil {
+		return err
+	}
+	if st == gitsync.Diverged {
+		if !takeRemote {
+			return errDiverged
+		}
+		name, err := g.BackupBranch()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Kept this machine's unpushed bundles on local branch %s\n", name)
+	}
+	if st == gitsync.Behind || st == gitsync.Diverged {
+		if err := g.TakeRemote(filepath.Base(store.ManifestPath()), filepath.Base(store.RecipientsPath())); err != nil {
+			return err
+		}
+	}
 
-	if _, err := os.Stat(store.BundleEncPath()); err != nil {
+	if !store.FileExists(store.BundleEncPath()) {
 		return fmt.Errorf("no %s in repo; run push first", filepath.Base(store.BundleEncPath()))
 	}
-
-	// Decrypt to tmp tar
-	tmpTar := filepath.Join(os.TempDir(), "ssh-sync-pull-"+time.Now().Format("150405")+".tgz")
-	if err := ageutil.DecryptFile(store.BundleEncPath(), tmpTar, store.AgeIdentityPath()); err != nil {
+	plain, err := ageutil.Decrypt(store.BundleEncPath(), store.AgeIdentityPath())
+	if err != nil {
 		return fmt.Errorf("decryption failed: %w", err)
 	}
-	defer os.Remove(tmpTar)
-
-	// Preflight: detect overwrites of private-ish files unless --force
-	f, err := os.Open(tmpTar)
+	files, err := store.ReadBundle(plain)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	gzr, err := gzip.NewReader(f)
-	if err != nil {
+
+	managed := filepath.Base(store.ManagedConfigPath())
+	var apply []store.File
+	var kept []string
+	hasManaged := false
+	for _, f := range files {
+		hasManaged = hasManaged || f.Name == managed
+		cur, err := os.ReadFile(filepath.Join(store.SSHDir(), f.Name))
+		switch {
+		case os.IsNotExist(err):
+			apply = append(apply, f)
+		case err != nil:
+			return err
+		case bytes.Equal(cur, f.Data):
+			// already current
+		case f.Name == managed:
+			// ssh-sync owns this file, so it follows the remote; keep the old one to look back at.
+			bak := filepath.Join(store.RootDir(), "backup", managed+"."+time.Now().Format("20060102-150405"))
+			if err := os.MkdirAll(filepath.Dir(bak), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(bak, cur, 0o600); err != nil {
+				return err
+			}
+			fmt.Printf("Previous %s saved as %s\n", managed, bak)
+			apply = append(apply, f)
+		case forcePull:
+			apply = append(apply, f)
+		default:
+			kept = append(kept, f.Name)
+		}
+	}
+
+	if err := store.WriteFiles(store.SSHDir(), apply); err != nil {
 		return err
 	}
-	defer gzr.Close()
-	tr := tar.NewReader(gzr)
-
-	var overwrites []string
-	for {
-		h, er := tr.Next()
-		if er != nil {
-			break
-		}
-		base := filepath.Base(h.Name)
-		if base == "" {
-			continue
-		}
-		// treat authorized_keys & private keys as private-ish
-		if strings.HasSuffix(base, ".pub") {
-			continue
-		}
-		target := filepath.Join(store.SSHDir(), base)
-		if _, statErr := os.Stat(target); statErr == nil && !forcePull {
-			overwrites = append(overwrites, base)
-		}
-	}
-	if len(overwrites) > 0 {
-		return fmt.Errorf("refusing to overwrite existing files: %v (re-run with --force)", overwrites)
-	}
-
-	// Extract tar into ~/.ssh
-	if err := store.ExtractTarToDir(tmpTar, store.SSHDir()); err != nil {
-		return err
-	}
-
-	// Fix strict perms
 	if err := store.FixKeyPerms(store.SSHDir()); err != nil {
 		return err
 	}
+	if hasManaged {
+		if err := store.EnsureIncludeManaged(); err != nil {
+			return err
+		}
+	}
 
-	fmt.Println("Applied bundle to ~/.ssh")
+	fmt.Printf("Applied %d of %d files to ~/.ssh\n", len(apply), len(files))
+	if len(kept) > 0 {
+		fmt.Printf("Kept your own version of: %s (use --force to overwrite)\n", strings.Join(kept, ", "))
+	}
 	return nil
 }
 
@@ -111,8 +118,14 @@ func init() {
 	c := &cobra.Command{
 		Use:   "pull",
 		Short: "Pull, decrypt, and apply to ~/.ssh (safe by default)",
-		RunE:  runPull,
+		Long: `Pull, decrypt, and apply to ~/.ssh.
+
+Files that differ from the bundle are kept unless --force is given. The exception is
+ssh_sync.conf, which ssh-sync manages: it is updated, and the old copy is saved
+under ~/.ssh-sync/backup.`,
+		RunE: runPull,
 	}
-	c.Flags().BoolVar(&forcePull, "force", false, "allow overwriting existing files (private keys/authorized_keys)")
+	c.Flags().BoolVar(&forcePull, "force", false, "overwrite existing files that differ (keys, authorized_keys, known_hosts)")
+	c.Flags().BoolVar(&takeRemote, "take-remote", false, "if this machine and origin diverged, use origin's bundle and keep local commits on a backup branch")
 	rootCmd.AddCommand(c)
 }

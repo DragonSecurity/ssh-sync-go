@@ -49,16 +49,13 @@ func runAddHost(cmd *cobra.Command, args []string) error {
 		Port:         hPort,
 		IdentityFile: hIdentity,
 		ProxyJump:    hProxyJump,
-		Extras:       map[string]string{},
+		Extras:       map[string][]string{},
 	}
 
 	for _, kv := range hSet {
 		parts := splitKV(kv)
 		if len(parts) == 2 {
-			if entry.Extras == nil {
-				entry.Extras = map[string]string{}
-			}
-			entry.Extras[parts[0]] = parts[1]
+			entry.Extras[parts[0]] = append(entry.Extras[parts[0]], parts[1])
 		}
 	}
 

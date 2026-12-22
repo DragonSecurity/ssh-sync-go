@@ -2,6 +2,7 @@ package ageutil
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -61,69 +62,41 @@ func GenerateIdentity(outPath string, force bool) (string, string, error) {
 	return pub, outPath, nil
 }
 
-// EncryptFile encrypts `inputPath` into `outputPath` using all recipients listed in recipientsPath.
-func EncryptFile(inputPath, outputPath, recipientsPath string) error {
+// Encrypt writes plain, encrypted to all recipients in recipientsPath, to outputPath.
+func Encrypt(plain []byte, outputPath, recipientsPath string) error {
 	recipients, err := readRecipients(recipientsPath)
 	if err != nil {
 		return fmt.Errorf("read recipients: %w", err)
 	}
-
-	outFile, err := os.Create(outputPath)
-	if err != nil {
-		return fmt.Errorf("create output: %w", err)
-	}
-	defer outFile.Close()
-
-	w, err := age.Encrypt(outFile, recipients...)
+	var out bytes.Buffer
+	w, err := age.Encrypt(&out, recipients...)
 	if err != nil {
 		return fmt.Errorf("age encrypt init: %w", err)
 	}
-	defer w.Close()
-
-	inFile, err := os.Open(inputPath)
-	if err != nil {
-		return fmt.Errorf("open input: %w", err)
+	if _, err := w.Write(plain); err != nil {
+		return fmt.Errorf("encrypt: %w", err)
 	}
-	defer inFile.Close()
-
-	if _, err := io.Copy(w, inFile); err != nil {
-		return fmt.Errorf("encrypt copy: %w", err)
-	}
-
-	// Ensure writer closes cleanly
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("finalize encryption: %w", err)
 	}
-	return nil
+	return os.WriteFile(outputPath, out.Bytes(), 0o644)
 }
 
-// DecryptFile decrypts `inputPath` into `outputPath` using AGE_IDENTITIES_FILE or explicit idPath.
-func DecryptFile(inputPath, outputPath, idPath string) error {
+// Decrypt returns the plaintext of inputPath, using AGE_IDENTITIES_FILE or explicit idPath.
+func Decrypt(inputPath, idPath string) ([]byte, error) {
 	identities, err := readIdentities(idPath)
 	if err != nil {
-		return fmt.Errorf("read identities: %w", err)
+		return nil, fmt.Errorf("read identities: %w", err)
 	}
-
-	inFile, err := os.Open(inputPath)
+	in, err := os.ReadFile(inputPath)
 	if err != nil {
-		return fmt.Errorf("open input: %w", err)
+		return nil, err
 	}
-	defer inFile.Close()
-
-	outFile, err := os.Create(outputPath)
+	r, err := age.Decrypt(bytes.NewReader(in), identities...)
 	if err != nil {
-		return fmt.Errorf("create output: %w", err)
+		return nil, fmt.Errorf("age decrypt: %w", err)
 	}
-	defer outFile.Close()
-
-	r, err := age.Decrypt(inFile, identities...)
-	if err != nil {
-		return fmt.Errorf("age decrypt init: %w", err)
-	}
-	if _, err := io.Copy(outFile, r); err != nil {
-		return fmt.Errorf("decrypt copy: %w", err)
-	}
-	return nil
+	return io.ReadAll(r)
 }
 
 // ExportRecipients reads an identity file and returns recipients (one per line).

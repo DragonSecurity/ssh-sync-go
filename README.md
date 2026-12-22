@@ -43,11 +43,13 @@ Download the .zip from the latest release and extract ssh-sync.exe into a folder
 ssh-sync init git@github.com:DragonSecurity/ssh-keys.git
 ```
 
-### Add your key files and recipients
+### Create your identity and choose what to sync
 ```bash
-ssh-sync add id_ed25519
-ssh-sync recipients add age1... age1...
+ssh-sync keygen                                        # also creates recipients.txt
+printf '%s\n' ssh_sync.conf id_ed25519 '*.pub' >> ~/.ssh-sync/repo/manifest.txt
 ```
+The manifest takes paths and globs relative to `~/.ssh`. To let another machine decrypt, add
+its public key (`ssh-sync keygen -y`) to `~/.ssh-sync/repo/recipients.txt` and push.
 
 ### Push encrypted bundle
 ```bash
@@ -59,12 +61,29 @@ ssh-sync push
 ssh-sync pull
 ```
 
+`pull` keeps any local file that differs from the bundle unless you pass `--force`. Only
+`ssh_sync.conf`, which ssh-sync manages, is updated (the old copy goes to `~/.ssh-sync/backup`).
+
+`push` refuses when origin has a bundle this machine has not pulled. If both sides have moved,
+`ssh-sync pull --take-remote` uses origin's bundle and keeps your commits on a backup branch.
+
+## 🖥️ Hosts from an inventory
+`import-hosts` reads ssh_config `Host` blocks from a file or stdin and owns them under a source name:
+```bash
+my-inventory-export | ssh-sync import-hosts --source lab --dry-run
+my-inventory-export | ssh-sync import-hosts --source lab
+```
+Running it again updates that source's hosts and removes ones no longer listed. Hosts you added
+yourself, or from another source, are never changed; clashing names are skipped and reported.
+
 ## 🧩 Command Overview
 | Command                       | Description                            |
 | ----------------------------- | -------------------------------------- |
 | `ssh-sync init <repo>`        | Initialize the encrypted repo          |
 | `ssh-sync push`               | Encrypt and push your `.ssh` bundle    |
 | `ssh-sync pull`               | Decrypt and apply the remote bundle    |
+| `ssh-sync import-hosts`       | Add/update hosts from an inventory     |
+| `ssh-sync doctor [--fix]`     | Check the setup                        |
 | `ssh-sync keygen`             | Generate a new age identity key        |
 | `ssh-sync self-update`        | Update the binary from GitHub releases |
 | `ssh-sync completion <shell>` | Generate shell completion scripts      |
@@ -97,7 +116,7 @@ make build
 
 ## Requirements
 
-- Go ≥ 1.25
+- Go: see `go.mod`
 - (Optional) age for encryption testing
 - (Optional) git CLI for repository setup
 
@@ -105,7 +124,9 @@ make build
 
 - All private data is encrypted with age before committing.
 - Only authorized recipients (with public keys in recipients.txt) can decrypt.
-- SSH key files are never pushed in plaintext.
+- SSH key files are never pushed in plaintext, and never written unencrypted outside `~/.ssh`.
+- age does not prove who made a bundle: anyone who can push to the sync repo can replace it, and
+  `ssh_sync.conf` can run commands (`ProxyCommand`). Keep write access to the repo to yourself.
 
 ## 📦 CI / CD
 
