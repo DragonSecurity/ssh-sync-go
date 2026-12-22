@@ -46,9 +46,11 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -ldflags "${{ steps.ld.outputs.ldflags }}" -o "${{ env.APP }}" ./cmd/${{ env.APP }}
-          TAR="dist/${{ env.APP }}_linux_${{ matrix.arch }}.tar.gz"
-          tar czf "$TAR" "${{ env.APP }}"
-          sha256sum "${{ env.APP }}" "$TAR" > "dist/${{ env.APP }}_linux_${{ matrix.arch }}.SHA256.txt"
+          NAME="${{ env.APP }}_linux_${{ matrix.arch }}"
+          tar czf "dist/$NAME.tar.gz" "${{ env.APP }}"
+          sha256sum "${{ env.APP }}" > "dist/$NAME.SHA256.txt"
+          # self-update looks the archive up by its plain file name, without dist/
+          (cd dist && sha256sum "$NAME.tar.gz") >> "dist/$NAME.SHA256.txt"
           rm -f "${{ env.APP }}"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -88,10 +90,12 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -ldflags "${{ steps.ld.outputs.ldflags }}" -o "${{ env.APP }}" ./cmd/${{ env.APP }}
-          TAR="dist/${{ env.APP }}_darwin_${{ matrix.arch }}.tar.gz"
-          tar czf "$TAR" "${{ env.APP }}"
+          NAME="${{ env.APP }}_darwin_${{ matrix.arch }}"
+          tar czf "dist/$NAME.tar.gz" "${{ env.APP }}"
           # macOS uses shasum, not sha256sum
-          shasum -a 256 "${{ env.APP }}" "$TAR" > "dist/${{ env.APP }}_darwin_${{ matrix.arch }}.SHA256.txt"
+          shasum -a 256 "${{ env.APP }}" > "dist/$NAME.SHA256.txt"
+          # self-update looks the archive up by its plain file name, without dist/
+          (cd dist && shasum -a 256 "$NAME.tar.gz") >> "dist/$NAME.SHA256.txt"
           rm -f "${{ env.APP }}"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -144,7 +148,6 @@ jobs:
 
   release:
     name: Create GitHub Release
-    if: startsWith(github.ref, 'refs/tags/')  # a manual run on a branch only builds
     needs:
       - build-linux
       - build-macos
@@ -158,7 +161,27 @@ jobs:
       - name: Show files
         run: find ./dist -type f -maxdepth 3 -print
 
+      - name: Check that every archive is listed in its checksum file
+        shell: bash
+        run: |
+          count=0
+          for archive in dist/*/*.tar.gz dist/*/*.zip; do
+            name="$(basename "$archive")"
+            base="${name%.tar.gz}"; base="${base%.zip}"
+            sums="$(dirname "$archive")/$base.SHA256.txt"
+            want="$(tr -d '\r' < "$sums" | awk -v n="$name" '$2 == n { print tolower($1) }')"
+            got="$(sha256sum "$archive" | cut -d' ' -f1)"
+            if [ -z "$want" ] || [ "$want" != "$got" ]; then
+              echo "::error::$sums has no matching entry for $name"
+              exit 1
+            fi
+            echo "ok $name"
+            count=$((count + 1))
+          done
+          [ "$count" -eq 5 ] || { echo "::error::expected 5 archives, found $count"; exit 1; }
+
       - name: Create Release & upload assets
+        if: startsWith(github.ref, 'refs/tags/')  # a manual run on a branch only builds and checks
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           draft: false
