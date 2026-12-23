@@ -7,11 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/list"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/DragonSecurity/ssh-sync-go/internal/hosts"
 	"github.com/DragonSecurity/ssh-sync-go/internal/store"
-	"github.com/charmbracelet/bubbles/list"
-	"github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 type item struct {
@@ -39,6 +40,11 @@ type styles struct {
 }
 
 func Run() error {
+	_, err := tea.NewProgram(newModel()).Run()
+	return err
+}
+
+func newModel() model {
 	hItems := []list.Item{}
 	kItems := []list.Item{}
 
@@ -60,7 +66,7 @@ func Run() error {
 	lk := list.New(kItems, list.NewDefaultDelegate(), 0, 0)
 	lk.Title = "Keys (Enter = open .pub, E = open private)"
 
-	m := model{
+	return model{
 		tab:    0,
 		lHosts: lh,
 		lKeys:  lk,
@@ -71,17 +77,15 @@ func Run() error {
 			status:      lipgloss.NewStyle().Foreground(lipgloss.Color("#0b0")),
 		},
 	}
-
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	_, err := p.Run()
-	return err
 }
 
-func (m model) Init() tea.Cmd { return nil }
+// Init asks for the background color, because the list styles are made for
+// either a dark or a light terminal.
+func (m model) Init() tea.Cmd { return tea.RequestBackgroundColor }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch v.String() {
 		case "ctrl+c", "q":
 			return m, tea.Quit
@@ -105,6 +109,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+	case tea.BackgroundColorMsg:
+		delegate := list.NewDefaultDelegate()
+		delegate.Styles = list.NewDefaultItemStyles(v.IsDark())
+		for _, l := range []*list.Model{&m.lHosts, &m.lKeys} {
+			l.Styles = list.DefaultStyles(v.IsDark())
+			l.SetDelegate(delegate)
+			// These copied the dark styles when the list was created.
+			l.Help.Styles = help.DefaultStyles(v.IsDark())
+			l.FilterInput.SetStyles(l.Styles.Filter)
+			l.Paginator.ActiveDot = l.Styles.ActivePaginationDot.String()
+			l.Paginator.InactiveDot = l.Styles.InactivePaginationDot.String()
+		}
 	case tea.WindowSizeMsg:
 		h := v.Height - 4
 		w := v.Width
@@ -120,7 +136,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) View() string {
+func (m model) View() tea.View {
 	tabs := []string{
 		m.styles.tabActive.Render("[Hosts]"),
 		m.styles.tabInactive.Render(" Keys "),
@@ -146,8 +162,10 @@ func (m model) View() string {
 		)
 	}
 	status := m.styles.status.Render(m.status)
-	return fmt.Sprintf("%s  %s  %s\n\n%s\n\n%s",
-		tabs[0], tabs[1], tabs[2], body, status)
+	v := tea.NewView(fmt.Sprintf("%s  %s  %s\n\n%s\n\n%s",
+		tabs[0], tabs[1], tabs[2], body, status))
+	v.AltScreen = true
+	return v
 }
 
 func openInEditor(path string) string {
