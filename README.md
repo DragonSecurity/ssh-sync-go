@@ -134,8 +134,14 @@ GitHub Actions handles:
 
 - ✅ Multi-platform builds
 - 🧮 SHA256 checksums
-- 🚀 Automated releases on tag push
+- 🔏 Signed and notarized macOS binaries
+- 🚀 Releases with release-please
 - 🔄 Artifact uploads for each OS
+
+To release, merge the open `chore(release): X.Y.Z` pull request. It is kept up to date from the
+commit titles on `main`: `fix:` raises the patch version, `feat:` the minor version. Other types,
+such as `chore(deps):`, do not start a release by themselves. The release is published only after
+all builds are signed, checked and uploaded.
 
 ## 💡 Roadmap
 
