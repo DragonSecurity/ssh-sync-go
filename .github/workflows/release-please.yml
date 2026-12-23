@@ -1,0 +1,37 @@
+name: release-please
+
+# Keeps a "chore(release): X.Y.Z" pull request open from the conventional commit
+# titles on main. Merging it creates the tag and a draft release; the tag starts
+# cli-release, which attaches the builds and publishes the draft.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-24.04
+    steps:
+      # The org CI app, not GITHUB_TOKEN: pull requests and tags made with
+      # GITHUB_TOKEN start no workflows, so the release would never be built.
+      # The token covers this repository only.
+      - name: Mint a repository-scoped token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ vars.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+
+      - name: Release PR, or tag and draft release once it is merged
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
