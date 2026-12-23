@@ -28,6 +28,8 @@ jobs:
         with:
           app-id: ${{ vars.CI_APP_ID }}
           private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          permission-contents: write      # tag, draft release, release branch
+          permission-pull-requests: write # the release pull request and its labels
 
       - name: Release PR, or tag and draft release once it is merged
         uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3

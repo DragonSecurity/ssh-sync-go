@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   APP: "ssh-sync"  # CLI binary name
@@ -22,11 +22,13 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false # release builds must not use a cache other runs can write
 
       - name: Compute ldflags
         id: ld
@@ -40,12 +42,13 @@ jobs:
 
       - name: Build
         env:
+          LDFLAGS: ${{ steps.ld.outputs.ldflags }}
           GOOS: linux
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags "${{ steps.ld.outputs.ldflags }}" -o "${{ env.APP }}" ./cmd/${{ env.APP }}
+          go build -trimpath -ldflags "$LDFLAGS" -o "${{ env.APP }}" ./cmd/${{ env.APP }}
           NAME="${{ env.APP }}_linux_${{ matrix.arch }}"
           tar czf "dist/$NAME.tar.gz" "${{ env.APP }}"
           sha256sum "${{ env.APP }}" > "dist/$NAME.SHA256.txt"
@@ -66,11 +69,13 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false # release builds must not use a cache other runs can write
 
       - name: Compute ldflags
         id: ld
@@ -84,11 +89,12 @@ jobs:
 
       - name: Build
         env:
+          LDFLAGS: ${{ steps.ld.outputs.ldflags }}
           GOOS: darwin
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: "0"
         run: |
-          go build -trimpath -ldflags "${{ steps.ld.outputs.ldflags }}" -o "${{ env.APP }}" ./cmd/${{ env.APP }}
+          go build -trimpath -ldflags "$LDFLAGS" -o "${{ env.APP }}" ./cmd/${{ env.APP }}
 
       - name: Import signing certificate
         env:
@@ -145,11 +151,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false # release builds must not use a cache other runs can write
 
       - name: Compute ldflags
         id: ld
@@ -189,6 +197,8 @@ jobs:
       - build-linux
       - build-macos
       - build-windows
+    permissions:
+      contents: write # upload the builds and publish the release
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
